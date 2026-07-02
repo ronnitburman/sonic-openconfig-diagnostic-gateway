@@ -104,7 +104,18 @@ kvm-ok  # Should say "KVM acceleration can be used"
 > **If you can't run QEMU on EC2:** Build the image on EC2, then `scp` the resulting `target/sonic-vs.img.gz` back to your Mac or a machine with QEMU/KVM support for boot testing. The *build* happens on EC2; the *boot test* can be done elsewhere.
 
 ### Transfer the project to EC2
+**Option A — Clone from GitHub (recommended):**
 
+```bash
+# On EC2
+cd ~
+git clone https://github.com/your-org/sonic-openconfig-diagnostic-gateway.git
+cd sonic-openconfig-diagnostic-gateway
+```
+
+> Replace `your-org` with the actual GitHub organization. This gives you the full repo with git history and `packaging/` directory intact.
+
+**Option B — SCP a tarball (air-gapped / no GitHub access):**
 ```bash
 # From your Mac — scp the gateware repo (exclude venv, it's 50MB+)
 cd sonic-openconfig-diagnostic-gateway
@@ -127,10 +138,12 @@ tar xzf ~/gateway-repo.tar.gz
 ## 1. Build the .deb (on EC2)
 
 ```bash
-# Using the extracted tarball from Step 0
-cd ~/gateway
+# cd into the repo (from Option A or B above):
+#   Option A: cd ~/sonic-openconfig-diagnostic-gateway
+#   Option B: cd ~/gateway
+
 bash scripts/build_deb.sh
-# → sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb (25KB)
+# → sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb
 
 # If dpkg-deb is missing:
 sudo apt-get install -y dpkg-dev
@@ -147,10 +160,11 @@ bash scripts/build_deb.sh
 cd ~
 git clone https://github.com/sonic-net/sonic-buildimage.git
 cd sonic-buildimage
-git checkout 202405  # stable branch as of mid-2025
+git checkout 202605  # or 202405 for older stable branch
 
 # Pulls Docker images and git submodules (~30-60 minutes)
-make init
+# Use -j to parallelize submodule pulls
+make -j8 init
 ```
 
 > **If `make init` fails with disk space:** Check `df -h`. You need at least 60 GB free. Docker images are large. Consider attaching a second EBS volume mounted at `/var/lib/docker`.
@@ -162,13 +176,20 @@ make init
 ```bash
 # Still in ~/sonic-buildimage
 
-# Copy the .deb from the extracted project
+# cd back to sonic-buildimage if you were in the gateway repo
+cd ~/sonic-buildimage
+
+# Copy the .deb from the gateway project
+#   Option A: ~/sonic-openconfig-diagnostic-gateway/
+#   Option B: ~/gateway/
+GATEWAY_REPO=~/sonic-openconfig-diagnostic-gateway
+
 mkdir -p src/sonic-openconfig-diagnostic-gateway
-cp ~/gateway/sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb \
+cp ${GATEWAY_REPO}/sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb \
    src/sonic-openconfig-diagnostic-gateway/
 
 # Copy the build rule file
-cp ~/gateway/packaging/sonic-buildimage/sonic-openconfig-diagnostic-gateway.mk \
+cp ${GATEWAY_REPO}/packaging/sonic-buildimage/sonic-openconfig-diagnostic-gateway.mk \
    rules/
 
 # Verify
@@ -200,7 +221,10 @@ export INSTALL_DEBUG_TOOLS=n
 ```bash
 # Virtual Switch (VS) platform — fastest, for testing
 export PLATFORM=vs
-make target/sonic-vs.img.gz
+
+# Parallel build — use number of vCPUs (8 in this example)
+# Each worker uses ~2-3 GB RAM, so 8 workers needs ~24 GB
+make -j8 target/sonic-vs.img.gz
 
 # For Broadcom hardware
 # export PLATFORM=broadcom

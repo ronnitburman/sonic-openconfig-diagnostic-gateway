@@ -99,7 +99,7 @@ chmod +x "${STAGING}/DEBIAN/prerm"   2>/dev/null || true
 # ── 7. Build the .deb ─────────────────────────────────────────────
 echo ""
 echo "Building .deb package..."
-dpkg-deb --build "${STAGING}" "${DEB_NAME}"
+dpkg-deb --root-owner-group --build "${STAGING}" "${DEB_NAME}"
 
 # ── 8. Report ─────────────────────────────────────────────────────
 echo ""
