@@ -24,9 +24,11 @@ class ReportBuilder:
     def build(
         self,
         snapshot: InterfaceSnapshot,
-        expected: InterfaceExpectation,
+        expected: InterfaceExpectation | None = None,
         device_id: str = "unknown",
     ) -> DiagnosticReport:
+        if expected is None:
+            expected = InterfaceExpectation()
         findings = self.engine.run(snapshot, expected)
         return DiagnosticReport(
             report_id=f"diag-{uuid.uuid4().hex[:8]}",

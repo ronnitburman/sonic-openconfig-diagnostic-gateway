@@ -51,3 +51,20 @@ async def generic_error_handler(_request: Request, exc: Exception) -> JSONRespon
         status_code=500,
         content={"detail": f"Internal server error: {exc}"},
     )
+
+
+# ── gNMI Diagnostic Server (Phase 11) ───────────────────────────────
+
+import threading
+from app.config import settings
+
+if settings.gnmi_server_enabled:
+    from app.gnmi_server.server import start_gnmi_server
+
+    _gnmi_thread = threading.Thread(
+        target=start_gnmi_server,
+        daemon=True,
+        name="gnmi-diagnostic-server",
+    )
+    _gnmi_thread.start()
+    print(f"gNMI server started on port {settings.gnmi_server_port}")

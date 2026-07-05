@@ -2,12 +2,11 @@
 
 ## Prerequisites
 
-- Phase 9 complete (valid `.deb` built and tested via manual install).
-- EC2 instance (or Linux VM) with ≥100 GB disk, ≥16 GB RAM, Docker installed.
-- `dpkg-dev` installed (`sudo apt-get install -y dpkg-dev`).
-- Internet access for cloning `sonic-buildimage` and pulling Docker images.
+- All phases complete (Phase 11 gNMI server included in the `.deb`).
+- EC2 instance (see sizing below).
+- The actual build runs inside Docker containers — your Mac is just the control plane.
 
-> **Important:** SONiC builds happen inside Linux Docker containers and consume significant disk. Your Mac is the *control plane* — all build commands run on EC2.
+> **Source of truth:** This runbook is written against [sonic-buildimage](https://github.com/sonic-net/sonic-buildimage). All `make` targets follow the official README.
 
 ---
 
@@ -15,387 +14,363 @@
 
 ### Instance type
 
+Per the [official docs](https://github.com/sonic-net/sonic-buildimage#hardware), SONiC builds need **300 GB free disk** and RAM scaling with parallel jobs: `(JOBS × 6 GB) + 4 GB`.
+
 | Requirement | Recommended | Minimum |
 |---|---|---|
-| vCPU | 8 | 4 |
-| RAM | 16 GB | 8 GB |
-| Disk (EBS) | **100 GB gp3** | 50 GB |
+| vCPU | 16 | 8 |
+| RAM | **64 GB** | 32 GB |
+| Disk (EBS) | **300 GB gp3** | 200 GB |
 | OS | Ubuntu 22.04 LTS | Ubuntu 20.04 LTS |
 
-**Recommended:** `c5.2xlarge` (8 vCPU, 16 GB) or `m5.2xlarge`. Budget option: `t3.xlarge` with burst credits.
+**Recommended:** `c5.4xlarge` (16 vCPU, 32 GB) or `c5a.4xlarge` for better perf/$. For 8 parallel jobs: `c5.8xlarge` (32 vCPU, 64 GB).
 
-> **Disk is critical.** A full SONiC VS build with Docker images consumes 40–60 GB. If EBS fills up, the build fails mid-way. Use gp3 with at least 100 GB.
+> **Why 300 GB?** A full SONiC build with one platform writes ~150-200 GB during compilation. Docker images add 40-60 GB. 300 GB gives headroom. Your previous build failed at 50 GB — that was the issue.
 
 ### Launch and connect
 
 ```bash
-# Fix key permissions (required by SSH)
 chmod 600 your-key.pem
-
-# Connect
 ssh -i your-key.pem ubuntu@<ec2-public-ip>
+```
+
+### Install prerequisites (automated — recommended)
+
+The official sonic-buildimage repo has a script that installs everything:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/sonic-net/sonic-buildimage/master/scripts/prerequisites.sh | bash
+```
+
+This installs: `python3-pip`, `jinjanator`, Docker, configures Docker for non-root, and clones the repo with all submodules. **It does NOT clone the repo if you already have one** — you can clone manually (Step 2) and then run the script locally for just the dependencies.
+
+### Install prerequisites (manual — if the script can't be used)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-pip git make
+pip3 install --user jinjanator
+
+# Docker
+sudo apt-get install -y docker.io
+sudo usermod -aG docker $USER
+newgrp docker
+docker ps  # verify
 ```
 
 ### Use tmux for long-running commands
 
-EC2 SSH sessions can drop. Start a `tmux` session so builds survive disconnects:
+SSH drops. `tmux` keeps builds alive:
 
 ```bash
-# Start a named session
-tmux new -s sonic
-
-# Run your long command inside tmux (e.g. make init, make target/...)
-make init
-
-# Detach (leave running in background): press Ctrl+B, then D
-
-# If disconnected, reattach:
-ssh -i your-key.pem ubuntu@<ec2-public-ip>
-tmux attach -t sonic
-```
-
-| Action | Command |
-|---|---|
-| New session | `tmux new -s name` |
-| Detach | `Ctrl+B` then `D` |
-| Reattach | `tmux attach -t name` |
-| List sessions | `tmux ls` |
-| Scroll up | `Ctrl+B` then `[` (arrows to scroll, `q` to quit) |
-
-### Install build dependencies
-
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-    docker.io \
-    dpkg-dev \
-    git \
-    make \
-    python3 \
-    python3-pip
-
-# Add ubuntu user to docker group (avoids sudo for every docker command)
-sudo usermod -aG docker $USER
-newgrp docker
-
-# Verify
-docker ps
-# Should show no containers but no permission error
-```
-
-> **Next:** After dependencies are installed, go to **Step 2** to clone `sonic-buildimage` and run `make init`. This pulls Docker images and git submodules (~30-60 minutes on first run, run inside `tmux`).
-
-### (Optional) QEMU/KVM for testing the built image
-
-If you want to boot the SONiC VS image on the same EC2 instance to verify:
-
-```bash
-# Only works on bare-metal instances (.metal) or instances with nested virt:
-# - c5.metal, m5.metal, i3.metal
-# Standard virtualized EC2 instances do NOT support KVM.
-# Alternative: download the image and boot locally, or test on a separate
-# physical machine with QEMU installed.
-
-# If on a metal instance:
-sudo apt-get install -y qemu-kvm
-kvm-ok  # Should say "KVM acceleration can be used"
-```
-
-> **If you can't run QEMU on EC2:** Build the image on EC2, then `scp` the resulting `target/sonic-vs.img.gz` back to your Mac or a machine with QEMU/KVM support for boot testing. The *build* happens on EC2; the *boot test* can be done elsewhere.
-
-### Transfer the project to EC2
-**Option A — Clone from GitHub (recommended):**
-
-```bash
-# On EC2
-cd ~
-git clone https://github.com/your-org/sonic-openconfig-diagnostic-gateway.git
-cd sonic-openconfig-diagnostic-gateway
-```
-
-> Replace `your-org` with the actual GitHub organization. This gives you the full repo with git history and `packaging/` directory intact.
-
-**Option B — SCP a tarball (air-gapped / no GitHub access):**
-```bash
-# From your Mac — scp the gateware repo (exclude venv, it's 50MB+)
-cd sonic-openconfig-diagnostic-gateway
-tar czf gateway-repo.tar.gz \
-    --exclude='.venv' --exclude='venv' --exclude='__pycache__' \
-    --exclude='.git' --exclude='*.deb' \
-    app/ fixtures/ scripts/ packaging/ pyproject.toml .env.sonic.example
-
-scp -i your-key.pem gateway-repo.tar.gz ubuntu@<ec2-ip>:~/
-
-# On EC2 — extract into a dedicated directory, then cd into it
-mkdir -p ~/gateway
-cd ~/gateway
-tar xzf ~/gateway-repo.tar.gz
-# Creates: app/ fixtures/ scripts/ packaging/ pyproject.toml .env.sonic.example
+tmux new -s sonic       # start session
+# Ctrl+B then D         # detach
+tmux attach -t sonic    # reattach
 ```
 
 ---
 
-## 1. Build the .deb (on EC2)
+## 1. Transfer Gateway Project to EC2
 
 ```bash
-# cd into the repo (from Option A or B above):
-#   Option A: cd ~/sonic-openconfig-diagnostic-gateway
-#   Option B: cd ~/gateway
+cd ~
+git clone https://github.com/burman/sonic-openconfig-diagnostic-gateway.git
+cd sonic-openconfig-diagnostic-gateway
+```
 
-bash scripts/build_deb.sh
-# → sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb
+---
 
-# If dpkg-deb is missing:
+## 2. Build the .deb
+
+```bash
 sudo apt-get install -y dpkg-dev
 bash scripts/build_deb.sh
+# → sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb
 ```
 
 ---
 
-## 2. Set Up sonic-buildimage (on EC2)
-
-> **Run inside `tmux`** — this takes 30-60 minutes and your SSH session may drop.
+## 3. Clone sonic-buildimage
 
 ```bash
 cd ~
-git clone https://github.com/sonic-net/sonic-buildimage.git
+git clone --recurse-submodules https://github.com/sonic-net/sonic-buildimage.git
 cd sonic-buildimage
-git checkout 202605  # or 202405 for older stable branch
 
-# Pulls Docker images and git submodules (~30-60 minutes)
-# Use -j to parallelize submodule pulls
-make -j8 init
+# Checkout the branch matching your target SONiC version
+git checkout 202605
+# Or: git checkout 202405 for older stable
 ```
-
-> **If `make init` fails with disk space:** Check `df -h`. You need at least 60 GB free. Docker images are large. Consider attaching a second EBS volume mounted at `/var/lib/docker`.
 
 ---
 
-## 3. Add the Gateway Package (on EC2)
+## 4. Initialize the Build Environment
+
+> **Run inside `tmux`** — takes 30–60 minutes.
+
+```bash
+# REQUIRED: load the overlay kernel module
+sudo modprobe overlay
+
+# Pull Docker images and initialize (~30-60 min)
+make init
+```
+
+> **If `make init` fails with disk space:** `df -h` — need 200+ GB free. Docker stores images in `/var/lib/docker`. See troubleshooting section for moving Docker data.
+
+---
+
+## 5. Add the Gateway Package to the Build Tree
 
 ```bash
 # Still in ~/sonic-buildimage
-
-# cd back to sonic-buildimage if you were in the gateway repo
-cd ~/sonic-buildimage
-
-# Copy the .deb from the gateway project
-#   Option A: ~/sonic-openconfig-diagnostic-gateway/
-#   Option B: ~/gateway/
 GATEWAY_REPO=~/sonic-openconfig-diagnostic-gateway
 
 mkdir -p src/sonic-openconfig-diagnostic-gateway
 cp ${GATEWAY_REPO}/sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb \
    src/sonic-openconfig-diagnostic-gateway/
 
-# Copy the build rule file
 cp ${GATEWAY_REPO}/packaging/sonic-buildimage/sonic-openconfig-diagnostic-gateway.mk \
    rules/
 
 # Verify
 ls src/sonic-openconfig-diagnostic-gateway/
-# → sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb
-
 ls rules/sonic-openconfig-diagnostic-gateway.mk
-# → rules/sonic-openconfig-diagnostic-gateway.mk
 ```
 
 ---
 
-## 4. Configure the Build (Optional)
-
-For faster builds, disable features you don't need:
+## 6. Configure the Build
 
 ```bash
-export ENABLE_SYNCD_RPC=n
-export ENABLE_DHCP_GRAPH_SERVICE=n
-export ENABLE_PFCWD=n
-export ENABLE_NAT=n
-export INSTALL_DEBUG_TOOLS=n
+# Required: configure for the VS (Virtual Switch) platform
+make configure PLATFORM=vs
 ```
+
+> **Optionally create `rules/config.user`** for persistent settings. This file is gitignored:
+> ```bash
+> cat >> rules/config.user << 'EOF'
+> SONIC_CONFIG_BUILD_JOBS = 4
+> BUILD_SKIP_TEST = y
+> SONIC_BUILD_MEMORY = 24g
+> ENABLE_SYNCD_RPC = n
+> ENABLE_DHCP_GRAPH_SERVICE = n
+> ENABLE_PFCWD = n
+> ENABLE_NAT = n
+> INSTALL_DEBUG_TOOLS = n
+> EOF
+> ```
+>
+> If NOT using `config.user`, you must pass these to every `make` command:
+> ```bash
+> export ENABLE_SYNCD_RPC=n
+> export ENABLE_DHCP_GRAPH_SERVICE=n
+> export ENABLE_PFCWD=n
+> export ENABLE_NAT=n
+> export INSTALL_DEBUG_TOOLS=n
+> ```
 
 ---
 
-## 5. Build the Image
+## 7. Build the Image
 
 ```bash
-# Virtual Switch (VS) platform — fastest, for testing
-export PLATFORM=vs
+# Build the VS platform image with 4 parallel jobs.
+# The official build target is "all", but you can build just the VS image:
+make SONIC_BUILD_JOBS=4 target/sonic-vs.img.gz
 
-# Parallel build — use number of vCPUs (8 in this example)
-# Each worker uses ~2-3 GB RAM, so 8 workers needs ~24 GB
-make -j8 target/sonic-vs.img.gz
-
-# For Broadcom hardware
-# export PLATFORM=broadcom
-# make target/sonic-broadcom.bin
+# Or build everything (takes longer, produces more artifacts):
+# make SONIC_BUILD_JOBS=4 all
 ```
 
-**First build:** 2–4 hours. Subsequent builds with the same platform: ~30 min (cached).
+**Build time:** First build 2–4 hours. Cached rebuilds: ~30 minutes.
+
+**RAM formula per official docs:** `(JOBS × 6 GB) + 4 GB`. With 4 jobs you need ~28 GB RAM. With 8 jobs you need ~52 GB. Don't exceed your instance's RAM or the build will OOM.
 
 ---
 
-## 6. Verify the Image
+## 8. Verify Build Output
 
 ```bash
-# Check the image was produced
+# Check the image
 ls -lh target/sonic-vs.img.gz
 
-# Verify our package is in the image's package pool
-ls target/debs/bullseye/sonic-openconfig-diagnostic-gateway_*.deb
+# Verify our package is in the package pool
+ls target/debs/bookworm/sonic-openconfig-diagnostic-gateway_*.deb 2>/dev/null || \
+  ls target/debs/bullseye/sonic-openconfig-diagnostic-gateway_*.deb
 ```
 
 ---
 
-## 7. Boot the Image in QEMU (on a KVM-capable machine)
+## 9. Boot and Test
 
-> **EC2 limitation:** Standard virtualized EC2 instances (c5, m5, t3) do NOT support nested KVM.
-> You have three options:
->
-> **Option A — Bare-metal EC2:** Launch a `.metal` instance (c5.metal, m5.metal) with KVM support.
->
-> **Option B — Download and boot locally:** `scp target/sonic-vs.img.gz` back to your
-> Mac or a Linux machine with QEMU/KVM. The build happens on EC2; the boot test happens
-> wherever QEMU runs.
->
-> **Option C — Skip QEMU boot test:** Verify the package is in the image via
-> `dpkg-deb --contents` (Step 6), then deploy directly to physical hardware.
-
-### Option B — Download to a machine with QEMU
+### Download image to your Mac
 
 ```bash
-# From your Mac or Linux machine with QEMU:
+# From Mac:
 scp -i your-key.pem ubuntu@<ec2-ip>:~/sonic-buildimage/target/sonic-vs.img.gz ./
+```
 
-# Install QEMU if not present
-# macOS:
-#   brew install qemu
-# Linux:
-#   sudo apt-get install -y qemu-kvm
+### Boot with QEMU on macOS
 
-# Boot the VS image
-# macOS (no KVM, uses emulation — slower but works):
+```bash
+brew install qemu
+
+# Port forward: 8080 → REST API, 50053 → gNMI server
 qemu-system-x86_64 -m 4096 -smp 2 \
   -drive file=sonic-vs.img.gz,if=virtio \
-  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0,hostfwd=tcp::8080-:8080,hostfwd=tcp::50053-:50053 \
+  -device virtio-net-pci,netdev=net0 \
   -nographic
+```
 
-# Linux with KVM (fast):
+Login: `admin` / `YourPaSsWoRd`
+
+### Boot with KVM on Linux
+
+```bash
 sudo kvm -m 4096 -smp 2 \
   -drive file=sonic-vs.img.gz,if=virtio \
-  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0,hostfwd=tcp::8080-:8080,hostfwd=tcp::50053-:50053 \
+  -device virtio-net-pci,netdev=net0 \
   -nographic
-```
-
-Login:
-```
-Username: admin
-Password: YourPaSsWoRd
 ```
 
 ---
 
-## 8. Verify Pre-Installed Gateway
+## 10. Verify Pre-Installed Gateway
 
 ```bash
-# Check package installed
+# Package installed?
 dpkg -l sonic-openconfig-diagnostic-gateway
 # Expected: ii  sonic-openconfig-diagnostic-gateway  0.1.0  amd64
 
-# Check all files
-dpkg -L sonic-openconfig-diagnostic-gateway
+# Phase 11 files included?
+dpkg -L sonic-openconfig-diagnostic-gateway | grep -E "(gnmi_server|yang)"
+# Expected:
+#   /usr/lib/.../app/gnmi_server/...
+#   /usr/lib/.../app/yang/sonic-diagnostic.yang
 
-# Check systemd service enabled
+# systemd service enabled but not started (waits for .env config)
 systemctl status sonic-openconfig-diagnostic-gateway
-# Expected: Loaded: loaded (...; enabled)
-#           Active: inactive (dead) — not started until configured
+# Expected: Loaded: loaded (...; enabled); Active: inactive (dead)
 
-# Check venv exists
-ls /usr/lib/sonic-openconfig-diagnostic-gateway/venv/bin/python
-
-# Check fixtures
-ls /usr/lib/sonic-openconfig-diagnostic-gateway/fixtures/capabilities/
+# venv has grpcio for Phase 11 gNMI server
+/usr/lib/.../venv/bin/python -c "import grpc; print('grpcio OK')"
+/usr/lib/.../venv/bin/python -c "from app.gnmi_server.proto import gnmi_pb2; print('proto OK')"
 ```
 
 ---
 
-## 9. Configure and Start
+## 11. Configure, Start, and Verify All Endpoints
 
 ```bash
-# Edit environment file with your settings
+# Edit .env — enable both REST and gNMI server
 sudo vi /etc/sonic-openconfig-diagnostic-gateway/gateway.env
-# Set at minimum: DEVICE_MODE=fixture (or live with sandbox credentials)
+```
 
-# Start the service
+Minimum config:
+```ini
+DEVICE_MODE=fixture
+GNMI_SERVER_ENABLED=true
+GNMI_SERVER_PORT=50053
+GNMI_DEFAULT_DEVICE_ID=iosxe-sandbox
+```
+
+```bash
+# Start
 sudo systemctl start sonic-openconfig-diagnostic-gateway
 
-# Verify
+# ── REST API ──────────────────────────────────
 curl http://localhost:8080/health
 # {"status":"ok","service":"sonic-openconfig-diagnostic-gateway"}
 
-# Test a diagnostic
 curl -s -X POST http://localhost:8080/v1/diagnostics/interface \
   -H "Content-Type: application/json" \
   -d '{"device_id": "iosxe-sandbox", "interface": "GigabitEthernet0/0"}' \
   | python3 -m json.tool
+
+# ── gNMI Server (Phase 11) ────────────────────
+# If gnmic isn't installed on SONiC, test from your Mac via QEMU hostfwd:
+#   gnmic -a localhost:50053 --insecure get \
+#     --path "/interfaces/interface[name=GigabitEthernet0/0]/sonic-diag:diagnostic"
+
+# Expected response:
+# {
+#   "sonic-diag:diagnostic": {
+#     "state": {
+#       "health-status": "HEALTHY",
+#       "diagnosis": "No issues detected.",
+#       "recommended-action": "No action required.",
+#       "last-assessment": "2026-07-02T...",
+#       "source-model": "openconfig-interfaces"
+#     }
+#   }
+# }
+
+# ── Check logs ─────────────────────────────────
+sudo journalctl -u sonic-openconfig-diagnostic-gateway -n 30
+# Should show: "gNMI diagnostic server listening on 0.0.0.0:50053"
 ```
 
 ---
 
-## 10. Test Reboot Persistence
+## 12. Reboot Persistence
 
 ```bash
 sudo reboot
 
-# After SONiC comes back
-ssh admin@<sonic-ip>
-
-# Service should be running
-systemctl status sonic-openconfig-diagnostic-gateway
-# Active: active (running)
-
+# After boot — verify from Mac via hostfwd:
 curl http://localhost:8080/health
-# {"status":"ok",...}
+gnmic -a localhost:50053 --insecure get \
+  --path "/interfaces/interface[name=GigabitEthernet0/0]/sonic-diag:diagnostic"
+```
+
+---
+
+## Complete Build Pipeline (copy-paste)
+
+```bash
+# On a fresh Ubuntu 22.04 EC2 instance:
+tmux new -s sonic
+
+# Install prerequisites
+curl -sSL https://raw.githubusercontent.com/sonic-net/sonic-buildimage/master/scripts/prerequisites.sh | bash
+
+# Build gateway .deb
+cd ~/sonic-openconfig-diagnostic-gateway
+bash scripts/build_deb.sh
+
+# Clone and init sonic-buildimage
+cd ~
+git clone --recurse-submodules https://github.com/sonic-net/sonic-buildimage.git
+cd sonic-buildimage
+git checkout 202605
+sudo modprobe overlay
+make init
+
+# Add gateway package
+mkdir -p src/sonic-openconfig-diagnostic-gateway
+cp ~/sonic-openconfig-diagnostic-gateway/sonic-openconfig-diagnostic-gateway_0.1.0_amd64.deb \
+   src/sonic-openconfig-diagnostic-gateway/
+cp ~/sonic-openconfig-diagnostic-gateway/packaging/sonic-buildimage/sonic-openconfig-diagnostic-gateway.mk \
+   rules/
+
+# Configure and build
+make configure PLATFORM=vs
+make SONIC_BUILD_JOBS=4 target/sonic-vs.img.gz
 ```
 
 ---
 
 ## Troubleshooting
 
-| Symptom | Check |
-|---|---|
-| `make init` fails | Docker not running or permissions. `sudo usermod -aG docker $USER` |
-| Build fails with "deb not found" | Wrong filename in `.mk`. Verify: `ls src/sonic-openconfig-diagnostic-gateway/` |
-| Package not in image | Rule file not in `rules/`. Check `make` output for our package name |
-| Service not enabled after boot | postinst may have failed silently. Check Docker build logs |
-| `pip install` fails during image build | Docker container has no internet. Use `file://` URL and build venv in `.deb` instead |
-| QEMU boot hangs | Increase memory: `-m 8192`. Check image format matches QEMU expectations |
-
----
-
-## Physical Hardware (Beyond VS)
-
-For actual switch deployment:
-
-```bash
-# Broadcom switches
-export PLATFORM=broadcom
-make target/sonic-broadcom.bin
-
-# Install via ONIE
-onie-nos-install http://<tftp-server>/sonic-broadcom.bin
-```
-
-Install ONIE is vendor-specific. Refer to your switch vendor's ONIE documentation.
-
----
-
-## Definition of Done
-
-- [x] Image built: `target/sonic-vs.img.gz` exists.
-- [x] Image boots in QEMU successfully.
-- [x] Gateway package pre-installed: `dpkg -l` shows `ii`.
-- [x] systemd service enabled at boot.
-- [x] Service starts after configuring `.env`.
-- [x] `curl localhost:8080/health` returns 200.
-- [x] Service survives reboot.
+| Symptom | Cause | Fix |
+|---|---|---|
+| `make init` fails | `overlay` kernel module not loaded | `sudo modprobe overlay` |
+| Build fails mid-way, "No space left on device" | Disk full | Need 300 GB. Increase EBS volume: `sudo growpart /dev/nvme0n1 1 && sudo resize2fs /dev/nvme0n1p1` |
+| Docker uses too much space in `/var/lib/docker` | Docker images + build artifacts | Move Docker data dir: `sudo systemctl stop docker`, edit `/etc/docker/daemon.json` with `"data-root": "/mnt/docker"`, restart |
+| Build OOM kills container | Too many parallel jobs for available RAM | Use `SONIC_BUILD_JOBS=2` or `SONIC_BUILD_MEMORY=24g` in `rules/config.user` |
+| Package not in image | `.mk` rule file not in `rules/` or wrong path | Verify: `ls rules/sonic-openconfig-diagnostic-gateway.mk` |
+| gNMI server not responding | `GNMI_SERVER_ENABLED` not set to `true` | Check `.env`: `grep GNMI_SERVER /etc/.../gateway.env` |
+| `grpcio` not found in venv | `postinst` pip install failed | Check build logs. Ensure `grpcio` is in `pyproject.toml` main deps (done in Phase 11) |
