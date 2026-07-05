@@ -1,0 +1,95 @@
+module sonic-diagnostic {
+  yang-version 1.1;
+  namespace "http://sonic-diagnostic-gateway/yang/augment";
+  prefix "sonic-diag";
+
+  import openconfig-interfaces {
+    prefix "oc-if";
+  }
+
+  organization "SONiC OpenConfig Diagnostic Gateway";
+  contact "sonic-diagnostic@example.com";
+  description
+    "Augments openconfig-interfaces with computed diagnostic state
+     populated by the gateway, not by the device itself.
+
+     These leaves are read-only (config false) and represent the
+     gateway's real-time assessment of interface health.";
+
+  revision 2026-07-01 {
+    description "Initial revision.";
+    reference "Phase 11 — SONiC OpenConfig Diagnostic Gateway";
+  }
+
+  // ── Health status enum ──────────────────────────────────────────
+  typedef health-status-enum {
+    type enumeration {
+      enum HEALTHY {
+        description "No issues detected.";
+      }
+      enum DEGRADED {
+        description "One or more non-critical issues detected.";
+      }
+      enum CRITICAL {
+        description "One or more critical issues detected.";
+      }
+      enum UNKNOWN {
+        description
+          "Unable to assess (device unreachable or data missing).";
+      }
+    }
+  }
+
+  // ── Augment interfaces/interface ────────────────────────────────
+  augment "/oc-if:interfaces/oc-if:interface" {
+    description
+      "Adds a diagnostic container to each interface entry in the
+       openconfig-interfaces tree.";
+
+    container diagnostic {
+      description
+        "Diagnostic assessment computed by the gateway.";
+
+      config false;
+
+      container state {
+        config false;
+        description
+          "Operational state data for diagnostic assessment.";
+
+        leaf health-status {
+          type health-status-enum;
+          description
+            "Overall health of the interface as determined by the
+             diagnostic rule engine.";
+        }
+
+        leaf diagnosis {
+          type string;
+          description
+            "Human-readable summary of findings. If multiple rules
+             triggered, concatenates all finding titles.";
+        }
+
+        leaf recommended-action {
+          type string;
+          description
+            "Concatenated recommendations from all triggered diagnostic
+             rules, ordered by severity.";
+        }
+
+        leaf last-assessment {
+          type string;
+          description
+            "ISO 8601 timestamp of when the diagnostic was run.";
+        }
+
+        leaf source-model {
+          type string;
+          description
+            "Which YANG model provided the underlying interface data.";
+        }
+      }
+    }
+  }
+}

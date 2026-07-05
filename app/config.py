@@ -27,6 +27,11 @@ class Settings(BaseSettings):
 
     audit_log_path: str = "./data/audit.jsonl"
 
+    # Phase 11 — gNMI diagnostic server
+    gnmi_server_enabled: bool = False
+    gnmi_server_port: int = 50053
+    gnmi_default_device_id: str = "iosxe-sandbox"  # used when gNMI path has no device hint
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

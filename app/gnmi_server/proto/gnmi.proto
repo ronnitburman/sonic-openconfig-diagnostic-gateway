@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package gnmi;
+
+// ── gNMI Service ──────────────────────────────────────────────────
+
+service gNMI {
+    // Get retrieves a snapshot of data from the target.
+    rpc Get(GetRequest) returns (GetResponse);
+}
+
+// ── Path ──────────────────────────────────────────────────────────
+
+message Path {
+    // Elements of the path (string-based, deprecated).
+    repeated string element = 1;
+    // Origin of the path (e.g. "openconfig-interfaces").
+    string origin = 2;
+    // Structured path elements.
+    repeated PathElem elem = 3;
+    // Target system (optional).
+    string target = 4;
+}
+
+message PathElem {
+    string name = 1;
+    map<string, string> key = 2;
+}
+
+// ── Get ───────────────────────────────────────────────────────────
+
+message GetRequest {
+    // A prefix applied to all paths in the request.
+    Path prefix = 1;
+    // Paths requested by the client.
+    repeated Path path = 2;
+    // Type of data requested.
+    enum DataType {
+        ALL = 0;
+        CONFIG = 1;
+        STATE = 2;
+        OPERATIONAL = 3;
+    }
+    DataType type = 3;
+    // Encoding requested.
+    enum Encoding {
+        JSON = 0;
+        BYTES = 1;
+        PROTO = 2;
+        ASCII = 3;
+        JSON_IETF = 4;
+    }
+    Encoding encoding = 5;
+}
+
+// ── Values ────────────────────────────────────────────────────────
+
+message TypedValue {
+    oneof value {
+        string string_val = 1;
+        int64 int_val = 2;
+        uint64 uint_val = 3;
+        bool bool_val = 4;
+        bytes bytes_val = 5;
+        float float_val = 6;
+        double double_val = 7;
+        bytes decimal_val = 10;  // RFC 7951 Sec 6.1
+        bytes leaflist_val = 11; // RFC 7951 Sec 6.2
+        bytes any_val = 12;      // RFC 7951 Sec 6.3
+        bytes json_val = 13;     // RFC 7951
+        bytes json_ietf_val = 14;
+        bytes ascii_val = 15;
+    }
+}
+
+// ── Update ────────────────────────────────────────────────────────
+
+message Update {
+    Path path = 1;
+    Value value = 2;     // legacy (pre-0.4.0) — gnmic 0.46 reads this
+    TypedValue val = 3;  // new format (0.4.0+)
+    uint32 duplicates = 4;
+}
+
+message Value {
+    bytes value = 1;
+    string type = 2;
+}
+
+// ── Notification ──────────────────────────────────────────────────
+
+message Notification {
+    int64 timestamp = 1;
+    Path prefix = 2;
+    string alias = 3;
+    repeated Update update = 4;
+    repeated string delete = 5;
+}
+
+// ── Get Response ──────────────────────────────────────────────────
+
+message GetResponse {
+    repeated Notification notification = 1;
+    Error error = 2;
+}
+
+// ── Error ─────────────────────────────────────────────────────────
+
+message Error {
+    uint32 code = 1;
+    string message = 2;
+}
