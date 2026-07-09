@@ -53,7 +53,7 @@ def test_engine_multiple_findings_possible():
 def test_engine_all_rules_registered():
     engine = DiagnosticEngine()
     rule_ids = {r.rule_id for r in engine.rules}
-    assert rule_ids == {"LINK-001", "LINK-002", "COUNTER-001", "SPEED-001"}
+    assert rule_ids == {"LINK-001", "LINK-002", "COUNTER-001", "SPEED-001", "LAG-001", "LAG-002", "LAG-003"}
 
 
 # ── Report builder ───────────────────────────────────────────────────

@@ -26,6 +26,7 @@ class InterfaceSnapshot(BaseModel):
     out_errors: Optional[int] = None
     in_discards: Optional[int] = None
     out_discards: Optional[int] = None
+    aggregate_id: Optional[str] = None
     last_change: Optional[str] = None
     source_model: str
     source_protocol: str = "gnmi"
