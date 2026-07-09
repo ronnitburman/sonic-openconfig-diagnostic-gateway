@@ -5,6 +5,11 @@ from app.diagnostics.rules.link_state import LinkStateRule
 from app.diagnostics.rules.admin_state import AdminStateRule
 from app.diagnostics.rules.counters import CounterRule
 from app.diagnostics.rules.speed import SpeedRule
+from app.diagnostics.rules.lag import (
+    LagMemberDownRule,
+    LagMemberSpeedMismatchRule,
+    LagMemberErrorRule,
+)
 
 
 class DiagnosticEngine:
@@ -20,6 +25,10 @@ class DiagnosticEngine:
             AdminStateRule(),
             CounterRule(),
             SpeedRule(),
+            # --- LAG phase ---
+            LagMemberDownRule(),
+            LagMemberSpeedMismatchRule(),
+            LagMemberErrorRule(),
         ]
 
     def run(
