@@ -66,6 +66,7 @@ SSH drops. `tmux` keeps builds alive:
 tmux new -s sonic       # start session
 # Ctrl+B then D         # detach
 tmux attach -t sonic    # reattach
+tmux capture-pane -p -t sonic | tail -20    #check last 20 lines without attaching
 ```
 
 ---
